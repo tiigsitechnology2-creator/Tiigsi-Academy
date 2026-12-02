@@ -1,11 +1,48 @@
+import { dbCloud } from "./config.js";
+import { doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
 (() => {
 "use strict";
 const KEY="tiigsi_academy_v1";
+const DOC_REF = doc(dbCloud, "academy_data", "main_database");
 const EXAMS=["Word","Windows","Excel & Access","Excel & Access Practical","PowerPoint, Publisher & Outlook","PowerPoint, Publisher & Outlook Practical","Internet","Practical Internet"];
 const PAIRS=["pair-1","pair-1","pair-2","pair-2","pair-3","pair-3","pair-4","pair-4"];
-let db=loadDB(), selectedExamStudent=null, toastTimer;
-function loadDB(){try{return JSON.parse(localStorage.getItem(KEY))||{students:[],archive:[],nextNo:1}}catch(e){return {students:[],archive:[],nextNo:1}}}
-function saveDB(){localStorage.setItem(KEY,JSON.stringify(db));renderAll()}
+let db=loadLocalDB(), selectedExamStudent=null, toastTimer;
+
+function loadLocalDB(){try{return JSON.parse(localStorage.getItem(KEY))||{students:[],archive:[],nextNo:1}}catch(e){return {students:[],archive:[],nextNo:1}}}
+
+async function saveDB(){
+  localStorage.setItem(KEY, JSON.stringify(db));
+  renderAll();
+  try {
+    await setDoc(DOC_REF, {
+      students: db.students,
+      archive: db.archive,
+      nextNo: db.nextNo,
+      updatedAt: new Date().toISOString()
+    });
+  } catch (err) {
+    console.error("Cloud sync error:", err);
+    toast("Saved locally. Cloud sync waiting for connection.");
+  }
+}
+
+onSnapshot(DOC_REF, (snapshot) => {
+  if (snapshot.exists()) {
+    const cloudData = snapshot.data();
+    db = {
+      students: Array.isArray(cloudData.students) ? cloudData.students : [],
+      archive: Array.isArray(cloudData.archive) ? cloudData.archive : [],
+      nextNo: Number(cloudData.nextNo) || 1
+    };
+    localStorage.setItem(KEY, JSON.stringify(db));
+    renderAll();
+    if (activeTeacher) renderTeacherStudents();
+  } else if (db.students.length > 0 || db.archive.length > 0) {
+    saveDB();
+  }
+});
+
 function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function toast(msg){const t=document.getElementById("toast");t.textContent=msg;t.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove("show"),2600)}
 function dateNow(){return new Date().toISOString().slice(0,10)}
@@ -48,7 +85,7 @@ function renderArchive(){
 }
 function renderAll(){renderDashboard();renderStudents();renderOptions();renderArchive();document.getElementById("nextNumber").textContent="Student No. #"+db.nextNo}
 function resetStudentForm(){document.getElementById("studentForm").reset();document.getElementById("editId").value="";document.getElementById("regDate").value=dateNow();document.getElementById("saveStudent").textContent="Save Student";document.getElementById("nextNumber").textContent="Student No. #"+db.nextNo}
-document.getElementById("studentForm").addEventListener("submit",e=>{
+document.getElementById("studentForm").addEventListener("submit",async e=>{
  e.preventDefault();const id=document.getElementById("editId").value;
  const name=document.getElementById("fullName").value.trim(),phone=document.getElementById("phone").value.trim(),parentPhone=document.getElementById("parentPhone").value.trim();
  const teachers=[...document.querySelectorAll('input[name="teacher"]:checked')].map(x=>x.value);
@@ -58,13 +95,13 @@ document.getElementById("studentForm").addEventListener("submit",e=>{
  const old=id?getStudent(id):null;
  const record={id:id||("st_"+Date.now()+"_"+Math.random().toString(36).slice(2,7)),no:old?old.no:db.nextNo,name,gender:document.getElementById("gender").value,phone,parentPhone,regDate:document.getElementById("regDate").value,studyTime:document.getElementById("studyTime").value.trim(),shift:document.getElementById("shift").value,teachers,marks:old?.marks||Array(8).fill(null),created:old?.created||new Date().toISOString()};
  if(old)db.students[db.students.findIndex(s=>s.id===id)]=record;else{db.students.push(record);db.nextNo++}
- saveDB();resetStudentForm();showPage("students");toast(old?"Student details updated.":"Student registered successfully.");
+ await saveDB();resetStudentForm();showPage("students");toast(old?"Student details updated & synced.":"Student registered & synced.");
 });
 document.getElementById("clearForm").addEventListener("click",()=>setTimeout(resetStudentForm,0));
-document.getElementById("studentRows").addEventListener("click",e=>{
+document.getElementById("studentRows").addEventListener("click",async e=>{
  const edit=e.target.closest("[data-edit]")?.dataset.edit,del=e.target.closest("[data-delete]")?.dataset.delete;
  if(edit){const s=getStudent(edit);showPage("registration");document.getElementById("editId").value=s.id;document.getElementById("fullName").value=s.name;document.getElementById("gender").value=s.gender;document.getElementById("phone").value=s.phone;document.getElementById("parentPhone").value=s.parentPhone;document.getElementById("regDate").value=s.regDate;document.getElementById("studyTime").value=s.studyTime;document.getElementById("shift").value=s.shift;document.querySelectorAll('input[name="teacher"]').forEach(x=>x.checked=s.teachers.includes(x.value));document.getElementById("saveStudent").textContent="Update Student";document.getElementById("nextNumber").textContent="Editing #"+s.no}
- if(del){const s=getStudent(del);if(confirm(`Delete ${s.name} and all their saved exam records?`)){db.students=db.students.filter(x=>x.id!==del);db.archive=db.archive.filter(x=>x.studentId!==del);saveDB();toast("Student deleted.")}}
+ if(del){const s=getStudent(del);if(confirm(`Delete ${s.name} and all their saved exam records?`)){db.students=db.students.filter(x=>x.id!==del);db.archive=db.archive.filter(x=>x.studentId!==del);await saveDB();toast("Student deleted & synced.")}}
 });
 function findByInput(value){const v=value.trim();return db.students.find(s=>v===s.name||v===`#${s.no}`||v===`${s.name} — #${s.no}`||v===String(s.no)||v===`#${s.no}`)}
 document.getElementById("loadExamStudent").addEventListener("click",()=>{
@@ -77,11 +114,11 @@ function currentMarks(){return [...document.querySelectorAll("[data-mark]")].map
 function updatePreview(){if(!selectedExamStudent)return;const marks=currentMarks(),r=result(marks);const missing=EXAMS.filter((n,i)=>marks[i]===null);document.getElementById("resultPreview").innerHTML=`Exams entered: ${r.done}/8 &nbsp; | &nbsp; Total: ${r.total}/${r.max} &nbsp; | &nbsp; Average: ${r.done?(r.average).toFixed(1):"0.0"}% &nbsp; | &nbsp; Grade: <b>${r.grade}</b> &nbsp; | &nbsp; Status: ${r.complete?"Complete":"Incomplete"}<div class="missing-list"><b>Not entered yet (${missing.length}):</b> ${missing.length?missing.map(n=>`<span>${esc(n)}</span>`).join(""):"All exams entered"}</div>`;document.querySelectorAll("[data-mark]").forEach(el=>{const card=el.closest(".exam-input"),i=Number(el.dataset.mark),saved=selectedExamStudent.marks[i];card.classList.toggle("exam-missing",saved===null||saved===undefined);card.classList.toggle("exam-entered",saved!==null&&saved!==undefined);card.querySelector(".mark-state").textContent=el.value!==""?"READY TO SAVE":(saved===null||saved===undefined?"NOT ENTERED":"SAVED · "+saved+"/100")})}
 document.getElementById("examInputs").addEventListener("input",e=>{if(e.target.matches("[data-mark]")){const n=Number(e.target.value);if(e.target.value!==""&&(n<0||n>100)){e.target.value=Math.max(0,Math.min(100,n));}updatePreview()}});
 document.getElementById("resetMarks").addEventListener("click",()=>{document.querySelectorAll("[data-mark]").forEach(x=>x.value="");updatePreview()});
-document.getElementById("marksForm").addEventListener("submit",e=>{
+document.getElementById("marksForm").addEventListener("submit",async e=>{
  e.preventDefault();if(!selectedExamStudent)return;const marks=currentMarks();if(marks.some(v=>v!==null&&(!Number.isFinite(v)||v<0||v>100))){toast("Each mark must be between 0 and 100.");return}
  const enteredNow=marks.filter(v=>v!==null).length;if(!enteredNow){toast("Enter at least one exam mark before saving.");return}
  const merged=(selectedExamStudent.marks||Array(8).fill(null)).map((old,i)=>marks[i]===null?old:marks[i]);selectedExamStudent.marks=merged;const r=result(merged),record={id:"ex_"+Date.now(),studentId:selectedExamStudent.id,no:selectedExamStudent.no,name:selectedExamStudent.name,date:dateNow(),marks:[...merged],total:r.total,max:r.max,average:r.average,grade:r.grade,done:r.done,complete:r.complete};
- const existingIndex=db.archive.findIndex(a=>a.studentId===selectedExamStudent.id);if(existingIndex>=0)db.archive[existingIndex]=record;else db.archive.push(record);saveDB();document.getElementById("examInputs").innerHTML=EXAMS.map((name,i)=>`<div class="exam-input ${PAIRS[i]} ${merged[i]===null?"exam-missing":"exam-entered"}"><label>${i+1}. ${name}<small class="mark-state">${merged[i]===null?"NOT ENTERED":"SAVED · "+merged[i]+"/100"}</small></label><input type="number" min="0" max="100" step="1" data-mark="${i}" value="${merged[i]??""}" placeholder="0–100"></div>`).join("");updatePreview();toast("Entered exam marks saved. You can add the remaining exams later.");
+ const existingIndex=db.archive.findIndex(a=>a.studentId===selectedExamStudent.id);if(existingIndex>=0)db.archive[existingIndex]=record;else db.archive.push(record);await saveDB();document.getElementById("examInputs").innerHTML=EXAMS.map((name,i)=>`<div class="exam-input ${PAIRS[i]} ${merged[i]===null?"exam-missing":"exam-entered"}"><label>${i+1}. ${name}<small class="mark-state">${merged[i]===null?"NOT ENTERED":"SAVED · "+merged[i]+"/100"}</small></label><input type="number" min="0" max="100" step="1" data-mark="${i}" value="${merged[i]??""}" placeholder="0–100"></div>`).join("");updatePreview();toast("Entered exam marks saved & synced.");
 });
 document.getElementById("showReport").addEventListener("click",()=>{
  const s=findByInput(document.getElementById("reportSearch").value);const area=document.getElementById("reportArea");if(!s){toast("Choose a registered student from the suggestions.");return}
@@ -91,7 +128,7 @@ document.getElementById("showReport").addEventListener("click",()=>{
 });
 function exportBackup(){const blob=new Blob([JSON.stringify({...db,backupCreated:new Date().toISOString(),academy:"TIIGSI Technology Academy"},null,2)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="TIIGSI_Academy_Backup_"+dateNow()+".json";a.click();URL.revokeObjectURL(a.href);toast("Backup downloaded.")}
 document.getElementById("exportData").addEventListener("click",exportBackup);document.getElementById("exportTop").addEventListener("click",exportBackup);
-document.getElementById("importData").addEventListener("change",async e=>{const file=e.target.files[0];if(!file)return;try{const data=JSON.parse(await file.text());if(!Array.isArray(data.students)||!Array.isArray(data.archive))throw Error("Invalid backup");if(confirm("Restore this backup? Current browser data will be replaced.")){db={students:data.students,archive:data.archive,nextNo:Number(data.nextNo)||Math.max(0,...data.students.map(s=>Number(s.no)||0))+1};saveDB();toast("Backup restored.")}}catch(err){toast("Could not restore this backup file.")}e.target.value=""});
+document.getElementById("importData").addEventListener("change",async e=>{const file=e.target.files[0];if(!file)return;try{const data=JSON.parse(await file.text());if(!Array.isArray(data.students)||!Array.isArray(data.archive))throw Error("Invalid backup");if(confirm("Restore this backup? Current cloud & browser data will be replaced.")){db={students:data.students,archive:data.archive,nextNo:Number(data.nextNo)||Math.max(0,...data.students.map(s=>Number(s.no)||0))+1};await saveDB();toast("Backup restored & synced.")}}catch(err){toast("Could not restore this backup file.")}e.target.value=""});
 document.getElementById("studentSearch").addEventListener("input",renderStudents);document.getElementById("filterTeacher").addEventListener("change",renderStudents);document.getElementById("filterShift").addEventListener("change",renderStudents);document.getElementById("clearFilters").addEventListener("click",()=>{document.getElementById("studentSearch").value="";document.getElementById("filterTeacher").value="";document.getElementById("filterShift").value="";renderStudents()});document.getElementById("archiveSearch").addEventListener("input",renderArchive);
 document.getElementById("nav").addEventListener("click",e=>{const b=e.target.closest("[data-page]");if(b)showPage(b.dataset.page)});document.body.addEventListener("click",e=>{const b=e.target.closest("[data-go]");if(b)showPage(b.dataset.go)});
 document.getElementById("menuBtn").addEventListener("click",()=>document.getElementById("sidebar").classList.toggle("open"));
@@ -99,7 +136,7 @@ document.getElementById("themeBtn").addEventListener("click",()=>{document.body.
 if(localStorage.getItem("tiigsi_dark")==="1")document.body.classList.add("dark");
 function tick(){const d=new Date();document.getElementById("clock").textContent=d.toLocaleString(undefined,{weekday:"short",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});document.getElementById("today").textContent=d.toLocaleDateString(undefined,{weekday:"long",month:"long",day:"numeric",year:"numeric"})}
 document.getElementById("year").textContent=new Date().getFullYear();document.getElementById("regDate").value=dateNow();tick();setInterval(tick,30000);
-// Authentication and teacher-only read view. Existing Admin application logic remains unchanged.
+
 const EXAM_LABELS=EXAMS;
 let activeTeacher=null;
 function canonicalTeacher(value){
